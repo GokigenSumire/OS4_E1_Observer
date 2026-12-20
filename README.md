@@ -4,11 +4,15 @@
 
 ## 当前版本
 
-模块 **100／1.1.25-independent-controls**，正式包名personal.wallpaper.os4.e1，原正式签名覆盖，保留桌面／锁屏各自设置；配套主应用118，主117也可使用。最低API31，targetSdk37。
+模块 **100／1.1.25-independent-controls**，正式包名personal.wallpaper.os4.e1，原正式签名覆盖，保留桌面／锁屏各自设置；配套主应用当前源码130，已发布的118等历史记录保留；130组合目标机验收尚未回传。最低API31，targetSdk37。
 
 [模块100发布与对应源码](https://github.com/GokigenSumire/OS4_E1_Observer/releases/tag/100-1.1.25-independent-controls)。桌面和锁屏各自独立卡片、状态与开关；桌面在处理、恢复或系统未连接时仍可改选，先保存用户意愿并显示提醒，实际开启仍保留原安全准入。旧查询／回执不能覆盖新操作。
 
 主页面精简说明，锁屏选项、帮助、项目详情和诊断按需打开，版本更新入口保留。本轮自动结果见Release附件，实机未验证；旧99及更早用户测试不迁移。本模块仍未收录LSPosed官方仓库，[人工申诉2604](https://github.com/Xposed-Modules-Repo/submission/issues/2604)待审，未更改安装身份。
+
+## 主130源码同步（2026-12-20）
+
+模块保持100，本轮应用代码与版本号不变，仅同步配套主应用130的说明。[同步记录与验证边界](docs/releases/主130源码同步.md)。主应用已提交累计播放／图库／画面适配优化，模块不重编、不重签；未创建新Release或替换原附件，旧组合测试不迁移为130结果。
 
 ## 功能范围
 
