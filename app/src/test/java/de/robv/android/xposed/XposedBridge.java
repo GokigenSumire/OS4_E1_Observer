@@ -12,10 +12,16 @@ import java.util.Set;
 public final class XposedBridge {
     public static final ClassLoader BOOTCLASSLOADER = XposedBridge.class.getClassLoader();
     private static final Map<Member, XC_MethodHook> hooks = new LinkedHashMap<>();
+    private static final Set<Member> rejected = new HashSet<>();
     private XposedBridge() { }
     public static synchronized XC_MethodHook.Unhook hookMethod(Member member, XC_MethodHook hook) {
+        if (rejected.contains(member)) return null;
         hooks.put(member, hook);
         return hook.new Unhook(member);
+    }
+    public static synchronized void rejectRegistrationForTest(Member member, boolean reject) {
+        if (reject) rejected.add(member);
+        else rejected.remove(member);
     }
     public static synchronized void unhookMethod(Member member, XC_MethodHook hook) {
         hooks.remove(member, hook);

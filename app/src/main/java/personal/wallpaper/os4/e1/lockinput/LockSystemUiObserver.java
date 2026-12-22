@@ -154,6 +154,7 @@ public final class LockSystemUiObserver {
             @Override public boolean suppress(Object listener){return suppressNativeSleep(listener);}
             @Override public boolean internalCancelAllowed(Object value,Object window,View root){return nativeInternalCancelAllowed(value,window,root);}
             @Override public boolean nativeRouteSelected(){return nativeSelected;}
+            @Override public String diagnosticToken(){DiagnosticState current=diagnosticState;return current!=null&&current.active?current.token:null;}
             @Override public void bindingRejected(String reason){nativeRejected(reason);}
             @Override public void lifecycle(Object controller){revokeNative();nativeHit("NATIVE_INSTANCE_DETACHED");}
         });
@@ -170,6 +171,7 @@ public final class LockSystemUiObserver {
                     try{observe((View)param.thisObject,(MotionEvent)param.args[0]);}catch(Throwable ignored){resetGesture();count("OBSERVER_REJECTED");}
                 }
             });
+            if (hook == null) throw new IllegalStateException("Root hook registration rejected");
             LockLog.fixed("HWC_LOCK_PRODUCER_HOOK_AVAILABLE entry=NATURAL_ROOT_DISPATCH");
             hookDiagnostic=LockDiagnosticCause.code("HOOK_AVAILABLE");
         }catch(Throwable ignored){hookDiagnostic=LockDiagnosticCause.code("HOOK_UNAVAILABLE");LockLog.fixed("HWC_LOCK_PRODUCER_HOOK_UNAVAILABLE");}

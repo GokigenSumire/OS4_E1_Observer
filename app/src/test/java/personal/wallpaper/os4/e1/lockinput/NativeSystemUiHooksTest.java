@@ -1,5 +1,6 @@
 package personal.wallpaper.os4.e1.lockinput;
 
+import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 import com.android.keyguard.DoubleTapHelper;
@@ -30,7 +31,7 @@ public final class NativeSystemUiHooksTest {
     private NativeRootBindingTest.Fixture fixture;
     static final class Recorder implements NativeSystemUiHooks.Callback {
         final List<String> reports=new ArrayList<>();int begin,end,lifecycle;boolean suppress,throwBegin,throwEnd,throwSuppress,allowInternal,selected=true;
-        final Object frame=new Object();Object lastInjector,lastListener;MotionEvent synchronousEvent;
+        final Object frame=new Object();Object lastInjector,lastListener;MotionEvent synchronousEvent;String diagnosticToken;boolean throwDiagnostic;
         @Override public void observed(String source){reports.add(source);}
         @Override public Object begin(Object injector,MotionEvent event,int state,boolean expanding,boolean qs,boolean dozing){
             begin++;lastInjector=injector;synchronousEvent=event;if(throwBegin)throw new IllegalStateException();return frame;
@@ -40,12 +41,126 @@ public final class NativeSystemUiHooksTest {
         @Override public void lifecycle(Object controller){lifecycle++;}
         @Override public boolean internalCancelAllowed(Object frame,Object window,View root){return allowInternal;}
         @Override public boolean nativeRouteSelected(){return selected;}
+        @Override public String diagnosticToken(){if(throwDiagnostic)throw new IllegalStateException();return diagnosticToken;}
     }
     @Before public void before()throws Exception{fixture=new NativeRootBindingTest.Fixture();fixture.before();callback=new Recorder();hooks=NativeSystemUiHooks.installVerified(KeyguardPanelViewInjector.class.getClassLoader(),type->true,callback);}
     @After @SuppressWarnings("unchecked") public void after()throws Exception{Field field=NativeSystemUiHooks.class.getDeclaredField("handles");field.setAccessible(true);for(XC_MethodHook.Unhook handle:(List<XC_MethodHook.Unhook>)field.get(hooks))handle.unhook();}
     static Method injectorMethod()throws Exception{return KeyguardPanelViewInjector.class.getDeclaredMethod("onTouchEvent",MotionEvent.class,int.class,float.class,float.class,boolean.class,boolean.class,boolean.class);}
     static Method rootMethod()throws Exception{return com.android.systemui.shade.NotificationShadeWindowView.class.getDeclaredMethod("dispatchTouchEvent",MotionEvent.class);}
     @Test public void rootAndScopedSleepHooksUseMaximumPriority()throws Exception{assertEquals(Integer.MAX_VALUE,callbackFor(hooks,rootMethod()).priority);assertEquals(Integer.MAX_VALUE,callbackFor(hooks,KeyguardPanelViewInjector$bindView$2.class.getDeclaredMethod("onDoubleTap")).priority);}
+    private static Method frameworkPointerMethod() throws Exception {
+        return View.class.getDeclaredMethod("dispatchPointerEvent", MotionEvent.class);
+    }
+    private XC_MethodHook enableFrameworkPointer() throws Exception {
+        after();
+        hooks = NativeSystemUiHooks.installVerified(
+                KeyguardPanelViewInjector.class.getClassLoader(), type -> true, callback, true);
+        assertTrue(callback.reports.contains("NATIVE_HOOK_FRAMEWORK_POINTER_READY"));
+        fixture.root.fixtureWindowRoot = true;
+        return callbackFor(hooks, frameworkPointerMethod());
+    }
+    private static MotionEvent touchscreen(int action) {
+        MotionEvent event=MotionEvent.obtain(0,0,action,700,1500,0);
+        event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        return event;
+    }
+    @Test public void frameworkPointerIsAbsentOnOtherBuilds() throws Exception {
+        assertNull(callbackFor(hooks, frameworkPointerMethod()));
+    }
+    @Test public void frameworkPointerOwnsFrameWithoutOriginalRootHook() throws Throwable {
+        XC_MethodHook pointer = enableFrameworkPointer();
+        MotionEvent event = touchscreen(MotionEvent.ACTION_DOWN);
+        try {
+            var param = parameter(frameworkPointerMethod(), fixture.root, event);
+            param.setResult(false);
+            pointer.callBefore(param);
+            assertTrue(callback.reports.contains("NATIVE_ENTRY_FRAMEWORK_POINTER"));
+            assertFalse(callback.reports.contains("NATIVE_ENTRY_ROOT"));
+            assertEquals(1,callback.begin);
+            assertSame(fixture.injector,callback.lastInjector);
+            assertEquals(1,openFrames());
+            pointer.callAfter(param);
+            assertEquals(false,param.getResult());
+            assertEquals(1,callback.end);
+            assertEquals(0,openFrames());
+        } finally { event.recycle(); }
+    }
+    @Test public void sameRootAndMotionAreHandledOnceAcrossBothHooks() throws Throwable {
+        XC_MethodHook pointer = enableFrameworkPointer();
+        MotionEvent event = touchscreen(MotionEvent.ACTION_DOWN);
+        try {
+            var outer = parameter(frameworkPointerMethod(),fixture.root,event);
+            var inner = parameter(rootMethod(),fixture.root,event);
+            pointer.callBefore(outer);
+            callbackFor(hooks,rootMethod()).callBefore(inner);
+            callbackFor(hooks,rootMethod()).callAfter(inner);
+            assertEquals(1,callback.begin);
+            assertEquals(0,callback.end);
+            assertTrue(callback.reports.contains("NATIVE_ENTRY_ROOT"));
+            pointer.callAfter(outer);
+            assertEquals(1,callback.end);
+            assertEquals(0,openFrames());
+        } finally { event.recycle(); }
+    }
+    @Test public void frameworkPointerReleasesScopeOnOriginalException() throws Throwable {
+        XC_MethodHook pointer = enableFrameworkPointer();
+        MotionEvent event = touchscreen(MotionEvent.ACTION_DOWN);
+        try {
+            var param = parameter(frameworkPointerMethod(),fixture.root,event);
+            pointer.callBefore(param);
+            Throwable original = new IllegalStateException("original");
+            param.setThrowable(original);
+            pointer.callAfter(param);
+            assertSame(original,param.getThrowable());
+            assertEquals(0,openFrames());
+            var next = parameter(frameworkPointerMethod(),fixture.root,event);
+            pointer.callBefore(next);
+            pointer.callAfter(next);
+            assertEquals(2,callback.begin);
+            assertEquals(2,callback.end);
+        } finally { event.recycle(); }
+    }
+    @Test public void frameworkRejectsChildNonTouchAndLegacyRoute() throws Throwable {
+        XC_MethodHook pointer = enableFrameworkPointer();
+        MotionEvent event = touchscreen(MotionEvent.ACTION_DOWN);
+        try {
+            var child = parameter(frameworkPointerMethod(),fixture.panelView,event);
+            pointer.callBefore(child); pointer.callAfter(child);
+            fixture.root.fixtureWindowRoot=false;
+            var notWindowRoot = parameter(frameworkPointerMethod(),fixture.root,event);
+            pointer.callBefore(notWindowRoot); pointer.callAfter(notWindowRoot);
+            fixture.root.fixtureWindowRoot=true;
+            event.setSource(InputDevice.SOURCE_MOUSE);
+            var mouse = parameter(frameworkPointerMethod(),fixture.root,event);
+            pointer.callBefore(mouse); pointer.callAfter(mouse);
+            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            callback.selected=false;
+            var legacy = parameter(frameworkPointerMethod(),fixture.root,event);
+            pointer.callBefore(legacy); pointer.callAfter(legacy);
+            assertEquals(0,callback.begin);
+            assertEquals(0,openFrames());
+        } finally { event.recycle(); }
+    }
+    @Test public void nestedInternalCancelStillUsesExistingAuthorizationChecks() throws Throwable {
+        XC_MethodHook pointer = enableFrameworkPointer();
+        callback.allowInternal = true;
+        MotionEvent event = touchscreen(MotionEvent.ACTION_POINTER_DOWN);
+        try {
+            var outer = parameter(frameworkPointerMethod(),fixture.root,event);
+            pointer.callBefore(outer);
+            var cancel = parameter(cancelMethod(),fixture.window);
+            var cancelHook = callbackFor(hooks,cancelMethod());
+            cancelHook.callBefore(cancel);
+            var nested = rootBefore(MotionEvent.ACTION_CANCEL);
+            rootAfter(nested);
+            cancelHook.callAfter(cancel);
+            pointer.callAfter(outer);
+            assertTrue(callback.reports.contains("NATIVE_INTERNAL_CANCEL_OBSERVED"));
+            assertEquals(1,callback.begin);
+            assertEquals(1,callback.end);
+            assertEquals(0,openFrames());
+        } finally { event.recycle(); }
+    }
     @SuppressWarnings("unchecked") static XC_MethodHook callbackFor(NativeSystemUiHooks hooks,Method method)throws Exception{
         Field field=NativeSystemUiHooks.class.getDeclaredField("handles");field.setAccessible(true);
         for(XC_MethodHook.Unhook handle:(List<XC_MethodHook.Unhook>)field.get(hooks))if(handle.getHookedMethod().equals(method))return handle.getCallback();
@@ -53,10 +168,53 @@ public final class NativeSystemUiHooksTest {
     }
     static XC_MethodHook.MethodHookParam parameter(Method method,Object receiver,Object... args){XC_MethodHook.MethodHookParam param=new XC_MethodHook.MethodHookParam();param.method=method;param.thisObject=receiver;param.args=args;return param;}
     @SuppressWarnings("unchecked") private int openFrames()throws Exception{Field field=NativeSystemUiHooks.class.getDeclaredField("frames");field.setAccessible(true);return ((java.util.Map<?,?>)field.get(hooks)).size();}
+    @Test public void nullRootHandleReportsUnavailableAndBlocksActionHooks() throws Exception {
+        assertRejected(rootMethod(), "NATIVE_HOOK_ROOT");
+    }
+    @Test public void nullSleepHandleBlocksActionHooks() throws Exception {
+        assertRejected(KeyguardPanelViewInjector$bindView$2.class.getDeclaredMethod("onDoubleTap"), "NATIVE_HOOK_SLEEP");
+    }
+    @Test public void nullCancelHandleBlocksActionHooks() throws Exception {
+        assertRejected(com.android.systemui.shade.NotificationShadeWindowViewController.class
+                .getDeclaredMethod("cancelCurrentTouch$1"), "NATIVE_HOOK_INTERNAL_CANCEL");
+    }
+    @Test public void nullDangerousCallerHandleBlocksActionHooks() throws Exception {
+        assertRejected(com.android.systemui.shade.ShadeControllerImpl.class
+                .getDeclaredMethod("cancelExpansionAndCollapseShade"), "NATIVE_HOOK_CANCEL_CALLERS");
+    }
+    private void assertRejected(Method target, String reason) throws Exception {
+        de.robv.android.xposed.XposedBridge.rejectRegistrationForTest(target, true);
+        try {
+            Recorder recorder = new Recorder();
+            hooks = NativeSystemUiHooks.installVerified(target.getDeclaringClass().getClassLoader(),
+                    type -> true, recorder);
+            assertFalse(hooks.actionHooksReady());
+            assertNull(callbackFor(hooks,target));
+            assertTrue(recorder.reports.contains(reason + "_UNAVAILABLE"));
+            assertFalse(recorder.reports.contains(reason + "_READY"));
+        } finally {
+            de.robv.android.xposed.XposedBridge.rejectRegistrationForTest(target, false);
+        }
+    }
     @Test public void exactOemSignaturesInstallTogether()throws Exception{
         assertTrue(hooks.actionHooksReady());assertNotNull(callbackFor(hooks,injectorMethod()));
         assertNotNull(callbackFor(hooks,KeyguardPanelViewInjector$bindView$2.class.getDeclaredMethod("onDoubleTap")));
         assertTrue(callback.reports.contains("NATIVE_HOOK_LIFECYCLE_READY"));assertTrue(callback.reports.contains("NATIVE_HOOK_HELPER_READY"));
+    }
+    @Test public void panelDiagnosticIsOffByDefaultAndCannotBeginBusiness()throws Throwable{
+        panelDiagnostic(false);assertFalse(callback.reports.contains("NATIVE_PATH_SAMPLE_DOWN"));assertEquals(0,callback.begin);
+    }
+    @Test public void panelDiagnosticReportsMissingFrameWithoutStartingBusiness()throws Throwable{
+        callback.diagnosticToken="diagnostic";panelDiagnostic(false);assertTrue(callback.reports.contains("NATIVE_PATH_FRAME_MISSING"));assertTrue(callback.reports.contains("NATIVE_PATH_BINDING_READY"));assertEquals(0,callback.begin);assertEquals(0,callback.end);assertEquals(0,openFrames());
+    }
+    @Test public void panelDiagnosticSeesSynchronousRootFrameAndPreservesOriginalResult()throws Throwable{
+        callback.diagnosticToken="diagnostic";XC_MethodHook.MethodHookParam root=rootBefore(0);panelDiagnostic(true);rootAfter(root);assertTrue(callback.reports.contains("NATIVE_PATH_FRAME_PRESENT"));assertEquals(1,callback.begin);assertEquals(1,callback.end);assertEquals(0,openFrames());
+    }
+    @Test public void diagnosticFailureDoesNotChangeOriginalPanelException()throws Throwable{
+        callback.throwDiagnostic=true;MotionEvent event=MotionEvent.obtain(0,0,0,700,1500,0);Method method=NotificationPanelView.class.getDeclaredMethod("dispatchTouchEvent",MotionEvent.class);XC_MethodHook.MethodHookParam param=parameter(method,fixture.panelView,event);Throwable original=new IllegalStateException("original");param.setThrowable(original);XC_MethodHook hook=callbackFor(hooks,method);hook.callBefore(param);hook.callAfter(param);assertSame(original,param.getThrowable());assertEquals(0,callback.begin);event.recycle();
+    }
+    private void panelDiagnostic(boolean result)throws Throwable{
+        MotionEvent event=MotionEvent.obtain(0,0,0,700,1500,0);Method method=NotificationPanelView.class.getDeclaredMethod("dispatchTouchEvent",MotionEvent.class);XC_MethodHook.MethodHookParam param=parameter(method,fixture.panelView,event);param.setResult(result);XC_MethodHook hook=callbackFor(hooks,method);hook.callBefore(param);hook.callAfter(param);assertEquals(result,param.getResult());event.recycle();
     }
     @Test public void rejectedSourceNeverInstallsActionHook(){Recorder rejected=new Recorder();NativeSystemUiHooks denied=NativeSystemUiHooks.installVerified(KeyguardPanelViewInjector.class.getClassLoader(),type->false,rejected);assertFalse(denied.actionHooksReady());assertEquals(0,rejected.begin);assertTrue(rejected.reports.contains("NATIVE_HOOK_INJECTOR_UNAVAILABLE"));}
     @Test public void onlySleepSourceRejectedDisablesAllActions(){NativeSystemUiHooks denied=NativeSystemUiHooks.installVerified(KeyguardPanelViewInjector.class.getClassLoader(),type->!type.getName().contains("bindView$2"),new Recorder());assertFalse(denied.actionHooksReady());}
